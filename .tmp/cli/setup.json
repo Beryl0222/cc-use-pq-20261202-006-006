@@ -1,0 +1,191 @@
+{
+  "id": "Bridge",
+  "width": 24,
+  "stride": 10,
+  "maximumRows": 16,
+  "cameras": [
+    {
+      "id": "Direct",
+      "view": "direct",
+      "columns": [
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        },
+        {
+          "dark": 100,
+          "flat": 2100,
+          "variance": 1,
+          "enabled": true
+        }
+      ],
+      "xOffset": 0,
+      "xPitch": 1,
+      "yOffset": 0,
+      "floor": 10,
+      "ceiling": 5100,
+      "trust": 1
+    }
+  ],
+  "background": {
+    "radius": 3,
+    "minimumPeers": 3,
+    "varianceFloor": 0.000001,
+    "trimFraction": 0.24
+  },
+  "fusion": {
+    "disagreement": 0.08,
+    "maximumWeight": 1000000,
+    "minimumCoverage": 0.5
+  },
+  "filters": [
+    {
+      "name": "Line",
+      "direction": "bright",
+      "horizontal": [
+        1
+      ],
+      "vertical": [
+        1
+      ],
+      "minimumSupport": 0.5,
+      "weak": 3,
+      "strong": 6,
+      "minimumPixels": 2
+    }
+  ]
+}

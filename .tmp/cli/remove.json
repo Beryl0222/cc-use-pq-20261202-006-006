@@ -1,0 +1,10 @@
+{
+  "reviewer": "cli-b",
+  "ops": [
+    {
+      "kind": "remove",
+      "camera": "Direct",
+      "tick": 130
+    }
+  ]
+}

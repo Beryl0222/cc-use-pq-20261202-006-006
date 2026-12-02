@@ -67,6 +67,26 @@ const commands: Record<string, Command> = {
     description: '在同一原始片段上对比两份标定',
     run: (store, [id, candidate, file]) => store.review(id, candidate, read(file)),
   },
+  correct: {
+    arguments: ['run-id', 'correction.json'],
+    description: '对已交接报告提交一次更正（新增/撤回/替换线），生成下一修订',
+    run: (store, [id, file]) => store.submitCorrection(id, read(file)),
+  },
+  corrections: {
+    arguments: ['run-id'],
+    description: '列出该报告所属片段的全部更正与修订链',
+    run: (store, [id]) => store.listCorrections(id),
+  },
+  lineage: {
+    arguments: ['run-id'],
+    description: '查看片段的原始报告、当前头修订与更正目录',
+    run: (store, [id]) => store.lineage(id),
+  },
+  correction: {
+    arguments: ['correction-id'],
+    description: '读取一条更正的计算范围、区域对应与完整修订报告',
+    run: (store, [id]) => store.correctionDetail(id),
+  },
   list: {
     arguments: ['setup-id'],
     description: '浏览指定标定的报告目录第一页',

@@ -45,6 +45,20 @@ export function createField(width: number, rows: number): Field {
   };
 }
 
+/** 复制一个网格字段及其全部数组，供增量修补在副本上重算局部单元。 */
+export function cloneField(field: Field): Field {
+  return {
+    width: field.width,
+    rows: field.rows,
+    values: field.values.slice(),
+    variance: field.variance.slice(),
+    coverage: field.coverage.slice(),
+    available: field.available.slice(),
+    reason: field.reason.slice(),
+    cameras: field.cameras.slice(),
+  };
+}
+
 export function writeSample(
   field: Field, index: number, value: number, variance: number,
   coverage: number, cameras: number, reason = 0,

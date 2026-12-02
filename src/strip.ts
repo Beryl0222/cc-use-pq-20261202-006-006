@@ -6,6 +6,10 @@ import type { Camera, CameraScan, SensorRow, Setup, Strip, TruthMark } from './c
 const largestTick = 1_000_000_000_000;
 
 function readRow(input: unknown, field: string, camera: Camera): SensorRow {
+  return readSensorRow(input, field, camera);
+}
+
+export function readSensorRow(input: unknown, field: string, camera: Camera): SensorRow {
   const data = object(input, field);
   strict(data, field, ['tick', 'counts', 'hidden']);
   const width = camera.columns.length;

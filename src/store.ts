@@ -9,10 +9,25 @@ import { opticalDiagnostics } from './diagnostics.js';
 import { regionEvidence } from './evidence.js';
 import { readSetup } from './setup.js';
 import { readStrip, setupReference } from './strip.js';
+import {
+  applyCorrectionCandidate, correctionRecordId, readCorrection, revisionRunId,
+} from './correction.js';
+import type { NormalizedCorrection } from './correction.js';
+import { buildRevision } from './revise.js';
+import type { Correspondence } from './correspond.js';
+import type { ComputationRange, RegionRangeItem } from './impact.js';
 
 export class Conflict extends Error {}
 export class Missing extends Error {}
 export class IntegrityFailure extends Error {}
+
+/** 提交所基于的报告已不是该片段的当前修订；载荷携带当前版本供复核员接续。 */
+export class StaleCorrection extends Conflict {
+  constructor(public readonly payload: Record<string, unknown>) {
+    super('该报告已有更新的修订，已返回当前版本，请基于当前版本重新提交更正');
+    this.name = 'StaleCorrection';
+  }
+}
 
 const pipeline = 'optical-strip-v1';
 const schema = 1;
@@ -34,6 +49,27 @@ interface SavedRun {
   report: string;
   report_hash: string;
   pipeline: string;
+}
+
+interface SavedSegment {
+  id: string;
+  setup_id: string;
+  base_run_id: string;
+  head_run_id: string;
+}
+
+interface SavedCorrection {
+  id: string;
+  segment_id: string;
+  base_run_id: string;
+  run_id: string;
+  correction_hash: string;
+  reviewer: string;
+  payload: string;
+  impact: string;
+  correspondence: string;
+  report_hash: string;
+  created_at: string;
 }
 
 function requireDigest(text: string, expected: string, field: string) {
@@ -71,6 +107,25 @@ function identity(row: SavedRun) {
   };
 }
 
+export interface CorrectionPackage {
+  created: boolean;
+  duplicate: boolean;
+  segment: string;
+  correction: {
+    id: string;
+    reviewer: string;
+    note: string | null;
+    ops: NormalizedCorrection['ops'];
+    hash: string;
+    createdAt: string;
+  };
+  revision: ReturnType<typeof identity> & { parent: string };
+  report: Report;
+  computationRange: ComputationRange;
+  regionRange: RegionRangeItem[];
+  correspondence: Correspondence;
+}
+
 const createSchema = `
   CREATE TABLE IF NOT EXISTS setups (
     id TEXT PRIMARY KEY,
@@ -88,6 +143,28 @@ const createSchema = `
     pipeline TEXT NOT NULL
   ) STRICT;
   CREATE INDEX IF NOT EXISTS runs_setup_id ON runs(setup_id, id);
+  CREATE TABLE IF NOT EXISTS segments (
+    id TEXT PRIMARY KEY,
+    setup_id TEXT NOT NULL REFERENCES setups(id),
+    base_run_id TEXT NOT NULL,
+    head_run_id TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS corrections (
+    id TEXT PRIMARY KEY,
+    segment_id TEXT NOT NULL REFERENCES segments(id),
+    base_run_id TEXT NOT NULL,
+    run_id TEXT NOT NULL UNIQUE,
+    correction_hash TEXT NOT NULL,
+    reviewer TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    impact TEXT NOT NULL,
+    correspondence TEXT NOT NULL,
+    report_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(segment_id, base_run_id, correction_hash)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS corrections_segment ON corrections(segment_id, created_at);
+  CREATE INDEX IF NOT EXISTS corrections_run ON corrections(run_id);
 `;
 
 export class InspectionStore {
@@ -194,6 +271,8 @@ export class InspectionStore {
       if (currentSetup.hash !== setupRow.hash) throw new IntegrityFailure('计算期间标定发生变化');
       this.db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .run(decoded.id, setup.id, setupRow.hash, payload, hash, report, reportHash, pipeline);
+      this.db.prepare('INSERT INTO segments (id, setup_id, base_run_id, head_run_id) VALUES (?, ?, ?, ?)')
+        .run(decoded.id, setup.id, decoded.id, decoded.id);
       return { ...identity(this.getRun(decoded.id)), report: result, created: true };
     });
   }
@@ -237,6 +316,180 @@ export class InspectionStore {
     const { row, setup, strip } = this.recheck(input);
     const proposal = this.getSetup(candidate);
     return { ...identity(row), candidateHash: proposal.hash, ...compare(setup, decodeSetup(proposal), strip, limits) };
+  }
+
+  private resolveSegmentId(runId: string): string {
+    if (!this.findRun(runId)) throw new Missing('找不到片段报告 ' + runId);
+    const direct = this.db.prepare('SELECT id FROM segments WHERE id = ?').get(runId);
+    if (direct) return runId;
+    const link = this.db.prepare('SELECT segment_id FROM corrections WHERE run_id = ? OR base_run_id = ? LIMIT 1')
+      .get(runId, runId) as { segment_id: string } | undefined;
+    return link?.segment_id ?? runId;
+  }
+
+  private ensureSegment(runId: string, baseRow: SavedRun): string {
+    const direct = this.db.prepare('SELECT id FROM segments WHERE id = ?').get(runId);
+    if (direct) return runId;
+    const link = this.db.prepare('SELECT segment_id FROM corrections WHERE run_id = ? OR base_run_id = ? LIMIT 1')
+      .get(runId, runId) as { segment_id: string } | undefined;
+    if (link) return link.segment_id;
+    this.db.prepare('INSERT INTO segments (id, setup_id, base_run_id, head_run_id) VALUES (?, ?, ?, ?)')
+      .run(runId, baseRow.setup_id, runId, runId);
+    return runId;
+  }
+
+  private correctionPackage(row: SavedCorrection, created: boolean, duplicate: boolean): CorrectionPackage {
+    const runRow = this.getRun(row.run_id);
+    const { report } = decodeRun(runRow);
+    const correction = JSON.parse(row.payload) as NormalizedCorrection;
+    const impact = JSON.parse(row.impact) as { computationRange: ComputationRange; regionRange: RegionRangeItem[] };
+    const correspondence = JSON.parse(row.correspondence) as Correspondence;
+    return {
+      created,
+      duplicate,
+      segment: row.segment_id,
+      correction: {
+        id: row.id,
+        reviewer: row.reviewer,
+        note: correction.note,
+        ops: correction.ops,
+        hash: row.correction_hash,
+        createdAt: row.created_at,
+      },
+      revision: { ...identity(runRow), parent: row.base_run_id },
+      report,
+      computationRange: impact.computationRange,
+      regionRange: impact.regionRange,
+      correspondence,
+    };
+  }
+
+  /**
+   * 对某一版已交接报告提交更正。
+   * 同一 (片段, 所基于报告, 更正指纹) 的重复提交返回既有修订（duplicate）；
+   * 基于旧版提交不同更正时返回 409 与当前版本（StaleCorrection）；
+   * 成功则在一个事务内整体写入新材料、新报告、更正记录并推进片段头。
+   */
+  submitCorrection(runValue: unknown, input: unknown): CorrectionPackage {
+    const runId = identifier(runValue, 'run');
+    return this.transaction(() => {
+      const replayed = this.recheck(runId);
+      const baseRow = replayed.row;
+      const { setup, strip: baseStrip, result: baseInspection } = replayed;
+      const baseReport = baseInspection.report;
+
+      const segmentId = this.ensureSegment(runId, baseRow);
+      const segment = this.db.prepare('SELECT * FROM segments WHERE id = ?').get(segmentId) as unknown as SavedSegment | undefined;
+
+      // 先做内容去重：网络重试与重复提交必须取回同一修订，即使片段头已被另一条更正推进。
+      const correction = readCorrection(input, setup, baseStrip);
+      const duplicateRow = this.db.prepare(
+        'SELECT * FROM corrections WHERE segment_id = ? AND base_run_id = ? AND correction_hash = ?',
+      ).get(segmentId, runId, correction.hash) as unknown as SavedCorrection | undefined;
+      if (duplicateRow) return this.correctionPackage(duplicateRow, false, true);
+
+      // 不是同一更正的并发提交：只有片段当前头能成为下一版，其余拿到当前版本。
+      if (!segment || segment.head_run_id !== runId) {
+        const headId = segment?.head_run_id ?? segmentId;
+        const headRow = this.getRun(headId);
+        const head = decodeRun(headRow);
+        const latest = this.db.prepare(
+          'SELECT id, reviewer, correction_hash, created_at FROM corrections WHERE segment_id = ? ORDER BY rowid DESC LIMIT 1',
+        ).get(segmentId) as { id: string; reviewer: string; correction_hash: string; created_at: string } | undefined;
+        throw new StaleCorrection({
+          segment: segmentId,
+          submittedBase: runId,
+          current: { ...identity(headRow), report: head.report },
+          latestCorrection: latest ?? null,
+        });
+      }
+
+      const revId = revisionRunId(segmentId, runId, correction.hash);
+      const corrId = correctionRecordId(segmentId, runId, correction.hash);
+      const candidate = applyCorrectionCandidate(baseStrip, correction, revId);
+      const correctedStrip = readStrip(candidate, setup);
+      const built = buildRevision({
+        setup, baseStrip, baseReport, baseInspection, correctedStrip, correction,
+      });
+
+      const inputPayload = JSON.stringify(correctedStrip);
+      const inputHash = digest(inputPayload);
+      const reportPayload = JSON.stringify(built.report);
+      const reportHash = digest(reportPayload);
+      const payload = JSON.stringify(correction);
+      const impactPayload = JSON.stringify({
+        computationRange: built.computationRange,
+        regionRange: built.regionRange,
+      });
+      const correspondencePayload = JSON.stringify(built.correspondence);
+
+      if (this.findRun(revId)) throw new Conflict('修订标识冲突，请重试更正');
+      this.db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(revId, setup.id, baseRow.setup_hash, inputPayload, inputHash, reportPayload, reportHash, pipeline);
+      this.db.prepare(`
+        INSERT INTO corrections
+          (id, segment_id, base_run_id, run_id, correction_hash, reviewer, payload, impact, correspondence, report_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(corrId, segmentId, runId, revId, correction.hash, correction.reviewer,
+        payload, impactPayload, correspondencePayload, reportHash);
+      this.db.prepare('UPDATE segments SET head_run_id = ? WHERE id = ?').run(revId, segmentId);
+
+      const row = this.db.prepare('SELECT * FROM corrections WHERE id = ?').get(corrId) as unknown as SavedCorrection;
+      return this.correctionPackage(row, true, false);
+    });
+  }
+
+  listCorrections(runValue: unknown) {
+    const runId = identifier(runValue, 'run');
+    const segmentId = this.resolveSegmentId(runId);
+    const segmentRow = this.db.prepare('SELECT * FROM segments WHERE id = ?').get(segmentId) as unknown as SavedSegment | undefined;
+    const rows = this.db.prepare(
+      'SELECT * FROM corrections WHERE segment_id = ? ORDER BY rowid ASC',
+    ).all(segmentId) as unknown as SavedCorrection[];
+    return {
+      segment: {
+        id: segmentId,
+        baseRun: segmentRow?.base_run_id ?? segmentId,
+        headRun: segmentRow?.head_run_id ?? segmentId,
+      },
+      items: rows.map(row => {
+        const correction = JSON.parse(row.payload) as NormalizedCorrection;
+        const impact = JSON.parse(row.impact) as { computationRange: ComputationRange };
+        return {
+          id: row.id,
+          runId: row.run_id,
+          baseRunId: row.base_run_id,
+          reviewer: row.reviewer,
+          correctionHash: row.correction_hash,
+          reportHash: row.report_hash,
+          createdAt: row.created_at,
+          ops: correction.ops.map(op => ({
+            kind: op.kind,
+            camera: op.camera,
+            tick: op.kind === 'remove' ? op.tick : op.row.tick,
+          })),
+          computationRange: impact.computationRange
+            ? { rects: impact.computationRange.rects, fraction: impact.computationRange.fraction, recomputedCells: impact.computationRange.recomputedCells }
+            : null,
+        };
+      }),
+    };
+  }
+
+  correctionDetail(correctionValue: unknown): CorrectionPackage {
+    const id = identifier(correctionValue, 'correction.id');
+    const row = this.db.prepare('SELECT * FROM corrections WHERE id = ?').get(id) as unknown as SavedCorrection | undefined;
+    if (!row) throw new Missing('找不到更正记录 ' + id);
+    return this.correctionPackage(row, false, false);
+  }
+
+  lineage(runValue: unknown) {
+    const listing = this.listCorrections(runValue);
+    return {
+      ...listing,
+      base: identity(this.getRun(listing.segment.baseRun)),
+      head: identity(this.getRun(listing.segment.headRun)),
+    };
   }
 
   list(setupValue: unknown, cursorValue: unknown, limitValue: unknown) {

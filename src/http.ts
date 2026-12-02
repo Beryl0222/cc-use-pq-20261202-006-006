@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { InputError, object, parseJson, strict } from './contract.js';
-import { Conflict, IntegrityFailure, Missing, InspectionStore } from './store.js';
+import { Conflict, IntegrityFailure, Missing, StaleCorrection, InspectionStore } from './store.js';
 
 const largestBody = 12 * 1024 * 1024;
 
@@ -128,6 +128,12 @@ async function handle(store: InspectionStore, request: IncomingMessage, response
     output(response, 200, store.list(id, query.get('after') ?? undefined, queryNumber(query, 'limit', 20)));
     return;
   }
+  if (parts.length === 2 && resource === 'corrections' && id) {
+    requireMethod(request, response, 'GET');
+    queryArgs(query, []);
+    output(response, 200, store.correctionDetail(id));
+    return;
+  }
   if (parts.length === 2 && resource === 'runs' && id) {
     requireMethod(request, response, 'GET');
     queryArgs(query, []);
@@ -136,6 +142,22 @@ async function handle(store: InspectionStore, request: IncomingMessage, response
   }
   if (parts.length === 3 && resource === 'runs' && id) {
     switch (action) {
+      case 'corrections': {
+        queryArgs(query, []);
+        if (request.method === 'POST') {
+          const result = store.submitCorrection(id, await readBody(request));
+          output(response, result.created ? 201 : 200, result);
+          return;
+        }
+        requireMethod(request, response, 'GET');
+        output(response, 200, store.listCorrections(id));
+        return;
+      }
+      case 'lineage':
+        requireMethod(request, response, 'GET');
+        queryArgs(query, []);
+        output(response, 200, store.lineage(id));
+        return;
       case 'replay':
         requireMethod(request, response, 'GET');
         queryArgs(query, []);
@@ -186,9 +208,17 @@ function statusOf(error: unknown): number {
 export function createInspectionServer(store: InspectionStore, log = console.error) {
   return createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (request, response) => {
     void handle(store, request, response).catch((error: unknown) => {
-      const status = statusOf(error);
       request.resume();
       if (response.destroyed) return;
+      if (error instanceof StaleCorrection) {
+        output(response, 409, {
+          error: error.message,
+          code: 'stale-correction',
+          ...error.payload,
+        });
+        return;
+      }
+      const status = statusOf(error);
       if (status === 503) {
         response.setHeader('retry-after', '1');
         output(response, status, { error: '报告库暂时繁忙' });
